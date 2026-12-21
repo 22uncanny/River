@@ -65,8 +65,12 @@ async function api(method, q, body, prefer){
   const h = {apikey:SUPA_KEY, Authorization:'Bearer ' + await token(), 'Content-Type':'application/json'};
   if(prefer) h.Prefer = prefer;
   const r = await fetch(SUPA_URL + '/rest/v1/vault' + q, {method, headers:h, body: body ? JSON.stringify(body) : undefined});
-  if(r.status===401){ SESSION && (SESSION.exp = 0); throw new Error('auth'); }
-  if(!r.ok) throw new Error('HTTP ' + r.status + ' ' + (await r.text()).slice(0,200));
+  if(!r.ok){
+    const txt = (await r.text()).slice(0,300);
+    if(/42501|permission denied/i.test(txt)) throw new Error('perm: ' + txt);      // немає прав на таблицю (GRANT)
+    if(r.status===401){ SESSION && (SESSION.exp = 0); throw new Error('auth'); }
+    throw new Error('HTTP ' + r.status + ' ' + txt);
+  }
   return r.status===204 ? null : r.json();
 }
 const remoteGet = async () => (await api('GET', '?select=data,version,updated_at'))[0] || null;
@@ -183,8 +187,12 @@ async function afterAuth(){
       // є незбережені зміни з офлайну на цьому пристрої — беремо їх, якщо на сервері нічого нового
       if(cache && cache.pending && cache.ver === r.version){ env = cache.env; PENDING = true; } }
   }catch(e){
-    if(String(e.message)==='auth'){ saveAuth(null); return loginScreen(); }
-    if(cache){ env = cache.env; ver = cache.ver; PENDING = !!cache.pending; } else { return gate('<h1>📴 Немає зв\'язку</h1><p class="rw-sub">Потрібен інтернет для першого входу.</p><button onclick="location.reload()">Спробувати ще</button>'); }
+    const m = String(e.message);
+    if(m==='auth'){ saveAuth(null); return loginScreen(); }
+    if(m.startsWith('perm:')) return gate('<h1>⚠ Немає доступу до таблиці</h1><p class="rw-sub">Вхід вдався, але в Supabase таблиці <b>vault</b> не видано права. Виконай у Supabase → SQL Editor:<br><code>grant select, insert, update, delete on table public.vault to authenticated;</code></p><button onclick="location.reload()">Спробувати ще</button>');
+    if(cache){ env = cache.env; ver = cache.ver; PENDING = !!cache.pending; }
+    else if(!navigator.onLine){ return gate('<h1>📴 Немає зв\'язку</h1><p class="rw-sub">Потрібен інтернет для першого входу.</p><button onclick="location.reload()">Спробувати ще</button>'); }
+    else { return gate('<h1>⚠ Помилка сервера</h1><p class="rw-sub">' + m.replace(/[<>&]/g,'').slice(0,300) + '</p><button onclick="location.reload()">Спробувати ще</button>'); }
   }
   if(!env) return createScreen();
   const saved = await iget('key');
